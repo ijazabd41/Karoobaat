@@ -297,7 +297,9 @@ const createWhatsAppClient = async (userUuid) => {
           await messagingService.handleInbound({
             tenant: userUuid,
             provider: 'baileys',
-            contactPhone: numberFromJid(from),
+            // A chat with a hidden number (@lid) has the real one beside it, if WhatsApp gives it
+            contactPhone: numberFromJid(message.key.senderPn || from),
+            hiddenNumber: from.endsWith('@lid') && !message.key.senderPn,
             contactName: message.pushName || null,
             replyTo: from,
             body: body || `[${media.kind} message]`,

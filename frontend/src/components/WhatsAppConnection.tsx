@@ -35,6 +35,13 @@ export default function WhatsAppConnection({
   const [session, setSession] = useState<WhatsAppSession | null>(null)
   const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null)
   const statusCheckIntervalRef = useRef<NodeJS.Timeout | null>(null)
+  const left = useRef(false) // the page was closed, maybe while we waited for an answer
+
+  /** Repeat in place of what this timer did before. Asking for a QR code starts a new link, so never after leaving. */
+  const repeat = (timer: typeof pollingIntervalRef, work: () => void, ms: number) => {
+    if (timer.current) clearInterval(timer.current)
+    timer.current = left.current ? null : setInterval(work, ms)
+  }
 
   // Check session status
   const checkSessionStatus = async () => {
@@ -139,7 +146,7 @@ export default function WhatsAppConnection({
 
       // Not connected, start polling for QR code
       // Start polling for QR code
-      pollingIntervalRef.current = setInterval(pollQRCode, 3000)
+      repeat(pollingIntervalRef, pollQRCode, 3000)
       
       // Poll immediately
       await pollQRCode()
@@ -156,7 +163,7 @@ export default function WhatsAppConnection({
       }, 10000)
 
       // Check status periodically
-      statusCheckIntervalRef.current = setInterval(checkSessionStatus, 5000)
+      repeat(statusCheckIntervalRef, checkSessionStatus, 5000)
       
     } catch (err: any) {
       setError(problem(err, 'Couldn’t start the WhatsApp connection'))
@@ -203,6 +210,7 @@ export default function WhatsAppConnection({
 
   // Check initial status and auto-initialize if needed
   useEffect(() => {
+    left.current = false
     // Immediately check if already connected
     const checkInitialConnection = async () => {
       try {
@@ -233,9 +241,10 @@ export default function WhatsAppConnection({
           return
         }
         
+        if (left.current) return
         // Not connected, start polling for QR code
         setStatus('initializing')
-        pollingIntervalRef.current = setInterval(pollQRCode, 2000)
+        repeat(pollingIntervalRef, pollQRCode, 2000)
         await pollQRCode()
         
       } catch {
@@ -246,9 +255,10 @@ export default function WhatsAppConnection({
     checkInitialConnection()
     
     // Set up periodic status check
-    statusCheckIntervalRef.current = setInterval(checkSessionStatus, 8000)
+    repeat(statusCheckIntervalRef, checkSessionStatus, 8000)
 
     return () => {
+      left.current = true
       if (pollingIntervalRef.current) {
         clearInterval(pollingIntervalRef.current)
       }
@@ -257,18 +267,6 @@ export default function WhatsAppConnection({
       }
     }
   }, [userUuid])
-
-  // Cleanup on unmount
-  useEffect(() => {
-    return () => {
-      if (pollingIntervalRef.current) {
-        clearInterval(pollingIntervalRef.current)
-      }
-      if (statusCheckIntervalRef.current) {
-        clearInterval(statusCheckIntervalRef.current)
-      }
-    }
-  }, [])
 
   const statusBadge: Record<string, { tone: 'ok' | 'warn' | 'danger' | 'neutral'; text: string }> = {
     connected: { tone: 'ok', text: 'Connected' },

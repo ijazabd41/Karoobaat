@@ -172,6 +172,7 @@ const sendText = async ({ tenant, provider, account, conversationId, replyTo, te
  * @param {object} [inbound.account]     whatsapp_accounts row (cloud_api)
  * @param {string} inbound.contactPhone  customer's number, digits only
  * @param {string} [inbound.contactName] customer's WhatsApp profile name
+ * @param {boolean} [inbound.hiddenNumber] WhatsApp kept the number private; contactPhone is then only an id
  * @param {string} inbound.replyTo       address to answer to (wa_id or Baileys JID)
  * @param {string} inbound.body          message text
  * @param {string} [inbound.externalId]  WhatsApp message id, for de-duplication
@@ -180,7 +181,7 @@ const sendText = async ({ tenant, provider, account, conversationId, replyTo, te
  * @param {boolean} [inbound.unsupported] true when the message has no text
  * @returns {{ duplicate: boolean, reply?: string }}
  */
-const handleInbound = async (inbound) => {
+const processInbound = async (inbound) => {
   const { tenant, provider, account, contactPhone, contactName, replyTo, externalId, buttonId, media } = inbound;
   let { body, unsupported } = inbound;
 
@@ -227,8 +228,8 @@ const handleInbound = async (inbound) => {
   // Every customer who writes is a contact; STOP / START change marketing consent
   let keyword = null;
   try {
-    await contactService.touchFromInbound(tenant, contactPhone, contactName);
-    if (!unsupported) keyword = await contactService.handleKeyword(tenant, contactPhone, body);
+    if (!inbound.hiddenNumber) await contactService.touchFromInbound(tenant, contactPhone, contactName);
+    if (!unsupported && !inbound.hiddenNumber) keyword = await contactService.handleKeyword(tenant, contactPhone, body);
   } catch (error) {
     console.error(`❌ Contact update failed for ${tenant}:`, error.message);
   }
@@ -466,6 +467,19 @@ const loadChannel = async (tenant, conversationId) => {
     (provider === 'cloud_api' ? conversation.contact_phone : `${conversation.contact_phone}@s.whatsapp.net`);
 
   return { tenant, provider, account, conversationId: conversation.id, replyTo, language: conversation.language };
+};
+
+// Messages of one customer are answered one after the other, in the order they came. Otherwise "YES"
+// could place an order while "make it 3" was still being read.
+// shortcut: kept in this process, like the WhatsApp connections. A second server would need a lock in the database.
+const lanes = new Map(); // tenant + customer -> the last message being handled
+
+const handleInbound = (inbound) => {
+  const key = `${inbound.tenant} ${inbound.contactPhone}`;
+  const work = (lanes.get(key) || Promise.resolve()).then(() => processInbound(inbound));
+  const done = work.catch(() => {}).then(() => { if (lanes.get(key) === done) lanes.delete(key); });
+  lanes.set(key, done);
+  return work;
 };
 
 /**

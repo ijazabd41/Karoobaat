@@ -332,6 +332,20 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     check('campaign stats count all 1,500 recipients', r.json.data.stats.total === 1500 && r.json.data.stats.delivered === 1200 && r.json.data.stats.failed === 300, r.json.data.stats);
 
     check("brand B can't open brand A's campaign", (await api('GET', `/api/campaigns/${B}/${camp.id}`, { token: tokenFor(B) })).status === 404);
+    // The owner cancels while the worker is busy with the same campaign
+    const racing = (await q(`INSERT INTO campaigns (user_uuid, name, template_name, template_language, status, recipient_count)
+      VALUES ($1,'Racing','summer_sale','en','sending',0) RETURNING id`, [A]))[0].id;
+    const { from } = fake.client;
+    let late;
+    fake.client.from = function (table) {
+      if (table === 'campaign_recipients') late ??= q(`UPDATE campaigns SET status='cancelled' WHERE id=$1`, [racing]);
+      return from.call(this, table);
+    };
+    await campaignService.tick();
+    fake.client.from = from;
+    check('a campaign cancelled during a round stays cancelled', late && (await q('SELECT status FROM campaigns WHERE id=$1', [racing]))[0].status === 'cancelled');
+
+    check('names and values fit what WhatsApp accepts', campaignService.fillParams(['Hi {name}!'], { name: 'Ca$$h\n $& Co' })[0] === 'Hi Ca$$h $& Co!', campaignService.fillParams(['Hi {name}!'], { name: 'Ca$$h\n $& Co' }));
     check('fillParams uses "there" when the name is unknown', campaignService.fillParams(['Hi {name}!'], { name: null })[0] === 'Hi there!');
   } catch (e) {
     console.error(e);

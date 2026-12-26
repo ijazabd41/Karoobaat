@@ -540,11 +540,10 @@ const retryWithBackoff = async (fn, maxRetries = 3, initialDelayMs = 1000) => {
 /** Brand knowledge for this message from uploaded documents ('' if none or unavailable). */
 const loadKnowledge = async (body, tenant) => {
   try {
-    const { context } = await ragService.retrieveContext(body, tenant);
-    return context || '';
+    return await ragService.retrieveContext(body, tenant);
   } catch (error) {
     console.error('Knowledge lookup failed, answering without documents:', error.message);
-    return '';
+    return { context: '', found: false };
   }
 };
 
@@ -639,12 +638,17 @@ const generateReply = async ({ tenant, conversation, currentMessageId, contactPh
   // Only a picture: what was found in it is the whole answer
   if (photo && !body) return photoReply(ctx, photo, draft);
 
-  // Fast path: a plain YES / NO to a pending order needs no AI call
-  if (draft && YES_PATTERN.test(body)) return confirmDraft(ctx, draft, { sentiment: 'positive' });
-  if (draft && NO_PATTERN.test(body)) return cancelDraft(ctx, { sentiment: 'neutral' });
-
   const recentMessages = history ? Promise.resolve(history.slice(-HISTORY_LIMIT)) : loadHistory(conversation?.id, currentMessageId);
   const [products, chat] = await Promise.all([categoryService.loadProducts(tenant), recentMessages]);
+
+  // Fast path: a plain YES / NO to a pending order needs no AI call. Only right after the order was
+  // shown: "ok" may just as well be about delivery times, and then the AI decides with the chat.
+  const lastSent = chat.filter((m) => m.role === 'assistant').at(-1)?.text;
+  if (draft && (!lastSent || lastSent.includes(`: ${formatMoney(draft.total, draft.currency)}*`))) {
+    if (YES_PATTERN.test(body)) return confirmDraft(ctx, draft, { sentiment: 'positive' });
+    if (NO_PATTERN.test(body)) return cancelDraft(ctx, { sentiment: 'neutral' });
+  }
+
   const menu = categoryService.buildMenu(products);
   // Our own payment message is in the chat too; the AI must not copy an account number from it
   const pastMessages = settings.payment_details
@@ -659,12 +663,12 @@ const generateReply = async ({ tenant, conversation, currentMessageId, contactPh
 
   // Picking from a list the bot sent needs no AI call either
   if (menu) {
-    const choice = categoryService.readChoice(menu, body, pastMessages.filter((m) => m.role === 'assistant').at(-1)?.text);
+    const choice = categoryService.readChoice(menu, body, lastSent);
     if (choice?.category) return result({ text: itemsText(choice.category, choice.from), draft, intent: 'question', sentiment: 'neutral' });
     if (choice?.product) body = `${body} (${choice.product})`;
   }
 
-  const [knowledge, orders] = await Promise.all([
+  const [{ context: knowledge, found: knowledgeFound }, orders] = await Promise.all([
     loadKnowledge(body, tenant),
     dryRun ? [] : loadRecentOrders(tenant, contactPhone)
   ]);
@@ -693,7 +697,6 @@ const generateReply = async ({ tenant, conversation, currentMessageId, contactPh
 
   await setLanguage(ctx, ai.language, body);
   const { T } = ctx;
-  const knowledgeFound = Boolean(knowledge && knowledge.trim());
   const intent = INTENTS.includes(ai.intent) ? ai.intent : 'other';
   const sentiment = SENTIMENTS.includes(ai.sentiment) ? ai.sentiment : 'neutral';
   const complaint = intent === 'complaint' && ai.complaint ? ai.complaint : null;

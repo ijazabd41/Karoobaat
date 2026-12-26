@@ -37,23 +37,32 @@ const parsePrice = (value) => {
   return cleaned ? Number(cleaned[0]) : NaN;
 };
 
-/** Split one CSV line, honouring quotes and "" escapes. */
-const parseCsvLine = (line) => {
-  const out = [];
+/**
+ * The rows of a CSV file, each a list of values. A value in quotes may hold commas, "" and
+ * line breaks; a quote in the middle of one (5" pipe) is just a character. Empty lines are left out.
+ */
+const parseCsv = (text) => {
+  const rows = [];
+  let row = [];
   let current = '';
   let inQuotes = false;
-  for (let i = 0; i < line.length; i++) {
-    const char = line[i];
+  const endValue = () => { row.push(current.trim()); current = ''; };
+  const endRow = () => { endValue(); if (row.some(Boolean)) rows.push(row); row = []; };
+  for (let i = 0; i < text.length; i++) {
+    const char = text[i];
     if (inQuotes) {
-      if (char === '"' && line[i + 1] === '"') { current += '"'; i++; }
-      else if (char === '"') inQuotes = false;
-      else current += char;
-    } else if (char === '"') inQuotes = true;
-    else if (char === ',') { out.push(current.trim()); current = ''; }
+      if (char !== '"') current += char;
+      else if (text[i + 1] === '"') { current += '"'; i++; }
+      else inQuotes = false;
+    } else if (char === '"' && !current.trim()) { inQuotes = true; current = ''; }
+    else if (char === ',') endValue();
+    else if (char === '\n') endRow();
     else current += char;
   }
-  out.push(current.trim());
-  return out;
+  // A quote that is never closed would swallow the rest of the file: then every line stands alone
+  if (inQuotes && text.includes('\n')) return text.split('\n').flatMap(parseCsv);
+  endRow();
+  return rows;
 };
 
 /** Raw records (plain objects with normalised keys) from a JSON or CSV file. */
@@ -65,13 +74,8 @@ const parseRecords = (fileType, buffer) => {
     const json = JSON.parse(text);
     rows = Array.isArray(json) ? json : Array.isArray(json?.products) ? json.products : Array.isArray(json?.items) ? json.items : [];
   } else if (fileType === 'csv') {
-    const lines = text.split(/\r?\n/).filter((l) => l.trim());
-    if (lines.length < 2) return [];
-    const headers = parseCsvLine(lines[0]);
-    rows = lines.slice(1).map((line) => {
-      const values = parseCsvLine(line);
-      return Object.fromEntries(headers.map((h, i) => [h, values[i] ?? '']));
-    });
+    const [headers = [], ...lines] = parseCsv(text);
+    rows = lines.map((values) => Object.fromEntries(headers.map((h, i) => [h, values[i] ?? ''])));
   }
 
   return rows
@@ -103,8 +107,8 @@ const toProduct = (record, sourceFile) => {
     name: String(name.value).trim().slice(0, 300),
     price: Math.round(priceValue * 100) / 100,
     description: description ? String(description.value).trim() : null,
-    stock_quantity: Number.isFinite(stockValue) && stockValue >= 0 ? stockValue : 0,
-    // Only when given, so a re-import without pictures keeps the ones already saved
+    // Only when given, so a re-import without stock or pictures keeps what is already saved
+    ...(Number.isFinite(stockValue) && stockValue >= 0 ? { stock_quantity: stockValue } : {}),
     ...(imageUrl ? { image_url: imageUrl } : {}),
     metadata: { ...extra, ...(currency ? { currency: String(currency.value).trim() } : {}), ...(categoryName ? { category: categoryName } : {}), source_file: sourceFile }
   };
@@ -144,7 +148,7 @@ const writeRows = async (rows, write) => {
 
 /**
  * Add new products and update the ones with the same name (ignoring case).
- * Nothing is deleted. `adjust(row, existing, index)` may change a row first.
+ * Nothing is deleted, and what the list doesn't mention stays as it was. `adjust(row, existing, index)` may change a row first.
  * Returns { imported, updated, skipped }.
  */
 const saveProducts = async (tenant, products, adjust = (row) => row) => {
@@ -153,14 +157,14 @@ const saveProducts = async (tenant, products, adjust = (row) => row) => {
   const rows = new Map();
   products.forEach((product, index) => {
     const existing = byName.get(product.name.toLowerCase());
-    // A list without a category keeps the one already set
-    const category = product.metadata?.category || existing?.metadata?.category;
+    const row = adjust(product, existing, index);
     rows.set(product.name.toLowerCase(), {
-      ...adjust(product, existing, index),
-      ...(category ? { metadata: { ...product.metadata, category } } : {}),
+      ...row,
+      description: row.description || existing?.description || null,
+      stock_quantity: row.stock_quantity ?? existing?.stock_quantity ?? 0,
+      image_url: row.image_url || existing?.image_url || null,
+      metadata: { ...existing?.metadata, ...row.metadata },
       user_uuid: tenant,
-      // A list without a picture keeps the one already saved
-      image_url: product.image_url || existing?.image_url || null,
       ...(existing ? { id: existing.id, updated_at: new Date().toISOString() } : {})
     });
   });
@@ -205,4 +209,4 @@ const importFromFile = async (tenant, fileType, buffer, fileName) => {
   return summary;
 };
 
-module.exports = { importFromFile, saveProducts, parseRecords, toProduct, parsePrice, parseCsvLine };
+module.exports = { importFromFile, saveProducts, parseRecords, parseCsv, toProduct, parsePrice };

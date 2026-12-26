@@ -37,7 +37,8 @@ const check = async (query, what) => {
 
 /** "{name}" in a value is replaced with the contact's name. */
 const fillParams = (params, contact) =>
-  params.map((p) => String(p).replace(/\{name\}/gi, (contact.name || '').trim() || 'there').slice(0, MAX_PARAM_LENGTH));
+  // WhatsApp refuses a value with line breaks, tabs or many spaces in a row
+  params.map((p) => String(p).replace(/\{name\}/gi, () => (contact.name || '').trim() || 'there').replace(/\s+/g, ' ').slice(0, MAX_PARAM_LENGTH));
 
 const cleanAudience = (audience = {}) => {
   const out = {};
@@ -232,7 +233,12 @@ const changeStatus = async (tenant, id, action) => {
 // ---------------------------------------------------------------------------
 
 const stopCampaign = async (campaign, status, reason) => {
-  await supabase.from('campaigns').update({ status, status_reason: reason, ...(status === 'completed' ? { completed_at: now() } : {}) }).eq('id', campaign.id);
+  const changed = await check(
+    supabase.from('campaigns').update({ status, status_reason: reason, ...(status === 'completed' ? { completed_at: now() } : {}) })
+      .eq('id', campaign.id).eq('status', 'sending').select(),
+    'update campaign'
+  );
+  if (!changed.length) return; // the owner paused or cancelled it in the meantime
   console.log(`📣 Campaign "${campaign.name}" (${campaign.user_uuid}) ${status}: ${reason}`);
   if (status === 'completed') {
     const stats = await countsFor(campaign.id).catch(() => null);

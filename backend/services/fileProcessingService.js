@@ -1,6 +1,7 @@
 const path = require('path');
 const { Worker } = require('worker_threads');
 const supabase = require('../config/supabase');
+const { parseCsv } = require('./catalogImportService');
 
 const READ_TIMEOUT_MS = 60 * 1000;
 const READ_MEMORY_MB = 512;
@@ -42,57 +43,13 @@ const extractTextFromTXT = async (fileBuffer) => {
 /**
  * Parse CSV and convert to text
  */
-const extractTextFromCSV = async (fileBuffer) => {
-  try {
-    const csvText = fileBuffer.toString('utf-8');
-    const lines = csvText.split('\n').filter(line => line.trim());
-
-    if (lines.length === 0) {
-      return '';
-    }
-
-    // Parse CSV with proper handling of quoted values
-    const parseCSVLine = (line) => {
-      const result = [];
-      let current = '';
-      let inQuotes = false;
-
-      for (let i = 0; i < line.length; i++) {
-        const char = line[i];
-        if (char === '"') {
-          inQuotes = !inQuotes;
-        } else if (char === ',' && !inQuotes) {
-          result.push(current.trim());
-          current = '';
-        } else {
-          current += char;
-        }
-      }
-      result.push(current.trim());
-      return result;
-    };
-
-    const headers = parseCSVLine(lines[0]);
-    const textLines = [`Product Catalog\n${'='.repeat(50)}`];
-    textLines.push(`\nColumns: ${headers.join(', ')}\n`);
-
-    for (let i = 1; i < lines.length; i++) {
-      const values = parseCSVLine(lines[i]);
-      if (values.length === headers.length) {
-        textLines.push(`\nProduct ${i}:`);
-        headers.forEach((header, idx) => {
-          if (values[idx]) {
-            textLines.push(`  ${header}: ${values[idx]}`);
-          }
-        });
-      }
-    }
-
-    return textLines.join('\n');
-  } catch (error) {
-    console.error('Error extracting text from CSV:', error);
-    throw new Error('Failed to extract text from CSV');
-  }
+const extractTextFromCSV = (fileBuffer) => {
+  const [headers, ...rows] = parseCsv(fileBuffer.toString('utf-8').replace(/^\uFEFF/, ''));
+  if (!headers) return '';
+  return [
+    `Product Catalog\n${'='.repeat(50)}\n\nColumns: ${headers.join(', ')}\n`,
+    ...rows.map((values, i) => [`\nProduct ${i + 1}:`, ...headers.map((h, at) => values[at] && `  ${h}: ${values[at]}`).filter(Boolean)].join('\n'))
+  ].join('\n');
 };
 
 /**
@@ -243,7 +200,7 @@ const processFile = async (fileBuffer, fileName, fileType) => {
         chunks = chunkText(text, 500, 100);
         break;
       case 'csv':
-        text = await extractTextFromCSV(fileBuffer);
+        text = extractTextFromCSV(fileBuffer);
         chunks = chunkText(text, 500, 100);
         break;
       case 'json':

@@ -73,6 +73,14 @@ const within = (promise, ms) => Promise.race([promise.catch(() => 'error'), slee
   check('one that is too big is not downloaded', await (async () => got[0].media.download(100))().then(() => false, (e) => /too large/.test(e.message)));
   check('a picture keeps its caption, also with disappearing messages on', got[1]?.media?.kind === 'image' && got[1].body === 'paid' && !got[1].unsupported);
   check('reactions are left alone, text works as before', got.length === 3 && got[2].body === 'hello' && !got[2].media && !got[2].unsupported);
+  got.length = 0;
+  ev.emit('messages.upsert', { messages: [
+    { key: { remoteJid: '123456789012345@lid', senderPn: '923001234567@s.whatsapp.net', id: 'L1' }, message: { conversation: 'hi' } },
+    { key: { remoteJid: '123456789012345@lid', id: 'L2' }, message: { conversation: 'hi' } }
+  ] });
+  await sleep(50);
+  check('a chat with a hidden number uses the real one when WhatsApp gives it', got[0]?.contactPhone === '923001234567' && !got[0].hiddenNumber && got[0].replyTo === '123456789012345@lid', JSON.stringify(got[0]));
+  check('and is marked as hidden when it does not', got[1]?.hiddenNumber === true, JSON.stringify(got[1]));
   messagingService.handleInbound = realInbound;
 
   // ---------- disconnecting ----------

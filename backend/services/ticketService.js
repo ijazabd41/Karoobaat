@@ -169,9 +169,9 @@ const applyOutcome = async ({ tenant, conversation, message, outcome, body }) =>
   await setPaused(conversation.id, true, reason);
   console.log(`🙋 ${tenant}: conversation with ${conversation.contact_phone} handed to a person (${reason})`);
 
-  // For complaints keep the bot's apology, then explain the handoff
+  // Keep the bot's apology for a complaint, and word of an order it just placed; then explain the handoff
   const { handoff } = textsFor(conversation.language);
-  const reply = complaint && outcome.text ? `${outcome.text}\n\n${handoff}` : handoff;
+  const reply = (complaint || outcome.order) && outcome.text ? `${outcome.text}\n\n${handoff}` : handoff;
   return { ticket, escalated: true, reply };
 };
 
@@ -223,10 +223,11 @@ const resolveTicket = async (tenant, ticketId, note = null) => {
 const listTickets = async (tenant, { status = 'unresolved', needsHuman } = {}) => {
   let query = supabase.from('tickets').select('*').eq('user_uuid', tenant);
   if (['open', 'in_progress', 'resolved'].includes(status)) query = query.eq('status', status);
+  if (status === 'unresolved') query = query.neq('status', 'resolved');
   if (needsHuman !== undefined) query = query.eq('needs_human', needsHuman);
   const { data, error } = await query.order('created_at', { ascending: false }).limit(500);
   if (error) fail(error, 'load tickets');
-  return status === 'unresolved' ? (data || []).filter((t) => t.status !== 'resolved') : data || [];
+  return data || [];
 };
 
 /**
@@ -240,6 +241,7 @@ const autoResolveStale = async () => {
     .select('id, conversation_id, created_at, status, needs_human')
     .eq('needs_human', false)
     .eq('status', 'open')
+    .order('created_at', { ascending: true })
     .limit(500);
   if (error) fail(error, 'load tickets');
   let closed = 0;

@@ -4,7 +4,9 @@ const { fetchAll } = require('./dbUtil');
 
 /** Finds the passages of a brand's documents that fit a customer's message. */
 
-const TOP = 5;
+const TOP = 8;
+// The model that compares texts knows little Urdu: "wapas kar sakte hain?" scores 0.03 against the
+// returns policy. So the AI always gets the closest passages, and this only says whether one surely fits.
 const MIN_SIMILARITY = 0.3;
 
 const cosineSimilarity = (a, b) => {
@@ -34,13 +36,13 @@ const search = async (tenant, query) => {
   return data;
 };
 
-/** Returns { context, found }: the best passages as text for the prompt. */
+/** Returns { context, found }: the closest passages as text for the prompt, and whether one surely fits. */
 const retrieveContext = async (message, tenant) => {
   const query = await embeddingService.generateQueryEmbedding(message);
-  const passages = (await search(tenant, query)).filter((p) => p.similarity > MIN_SIMILARITY);
+  const passages = await search(tenant, query);
   return {
     context: passages.map((p, i) => `[Context ${i + 1}]\n${p.content}`).join('\n\n'),
-    found: passages.length > 0
+    found: passages.some((p) => p.similarity > MIN_SIMILARITY)
   };
 };
 
